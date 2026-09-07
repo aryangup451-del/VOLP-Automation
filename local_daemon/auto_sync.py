@@ -17,6 +17,7 @@ Usage:
 
 import os
 import sys
+import io
 import time
 import shutil
 import signal
@@ -24,12 +25,21 @@ import subprocess
 import argparse
 from pathlib import Path
 
-DOCUMENTS_BASE = Path.home() / "Documents"
-REPO_DIR = Path.home() / "Projects" / "volp-automation" / "cloud_submitter"
-ASSIGNMENTS_DEST = REPO_DIR / "assignments"
+# Fix Windows terminal encoding for emoji output
+if sys.platform == "win32":
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+ASSIGNMENTS_DEST = REPO_DIR / "cloud_submitter" / "assignments"
 ASSIGNMENTS_DEST.mkdir(parents=True, exist_ok=True)
 
+DOCUMENTS_BASE = Path.home() / "Documents"
+
 WATCH_FOLDERS = [
+    Path(r"C:\Users\aryan gupta\OneDrive\Desktop\assignments"),
+    Path.home() / "OneDrive" / "Desktop" / "assignments",
+    Path.home() / "Desktop" / "assignments",
     DOCUMENTS_BASE / "DATA STRUCTURES-I Assignments",
     DOCUMENTS_BASE / "DATABASE MANAGEMENT SYSTEMS Assignments",
     DOCUMENTS_BASE / "LOGID DESIGN & MICROPROCESSORS Assignments",
@@ -39,6 +49,9 @@ WATCH_FOLDERS = [
     DOCUMENTS_BASE / "DBMS",
     DOCUMENTS_BASE / "LDM",
 ]
+
+# Supported assignment extensions
+SUPPORTED_EXTENSIONS = [".docx", ".pdf"]
 
 # --- Windows Toast Notification ---
 def notify(title, message):
@@ -82,7 +95,7 @@ def git_push_file(file_name):
             subprocess.run(["git", "commit", "-m", f"Auto-synced {file_name}"],
                            cwd=REPO_DIR, check=True, capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
-            subprocess.run(["git", "push", "origin", "main"], cwd=REPO_DIR,
+            subprocess.run(["git", "push", "origin", "HEAD"], cwd=REPO_DIR,
                            check=True, capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
             print(f"☁️ Successfully auto-pushed {file_name} to GitHub cloud!")
@@ -92,24 +105,30 @@ def git_push_file(file_name):
 
 
 def sync_once():
-    """Scan all watched folders for new/modified .docx files and sync them."""
+    """Scan all watched folders for new/modified assignment files and sync them."""
     synced_any = False
+    seen_folders = set()
+
     for folder in WATCH_FOLDERS:
-        if not folder.exists():
+        resolved_folder = folder.resolve() if folder.exists() else folder
+        if not folder.exists() or resolved_folder in seen_folders:
             continue
-        for docx_file in folder.glob("*.docx"):
-            # Ignore temporary Word lock files and templates
-            if docx_file.name.startswith("~$") or "Template" in docx_file.name:
-                continue
+        seen_folders.add(resolved_folder)
 
-            dest_file = ASSIGNMENTS_DEST / docx_file.name
+        for ext in SUPPORTED_EXTENSIONS:
+            for file_path in folder.rglob(f"*{ext}"):
+                # Ignore temporary Word lock files and templates
+                if file_path.name.startswith("~$") or "Template" in file_path.name:
+                    continue
 
-            # If new file or modified since last sync
-            if not dest_file.exists() or docx_file.stat().st_mtime > dest_file.stat().st_mtime:
-                print(f"🔄 Detected updated assignment: {docx_file.name}")
-                shutil.copy2(docx_file, dest_file)
-                git_push_file(docx_file.name)
-                synced_any = True
+                dest_file = ASSIGNMENTS_DEST / file_path.name
+
+                # If new file or modified since last sync
+                if not dest_file.exists() or file_path.stat().st_mtime > dest_file.stat().st_mtime:
+                    print(f"🔄 Detected updated assignment: {file_path.name}")
+                    shutil.copy2(file_path, dest_file)
+                    git_push_file(file_path.name)
+                    synced_any = True
     return synced_any
 
 
