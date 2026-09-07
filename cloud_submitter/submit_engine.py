@@ -43,7 +43,7 @@ def send_mobile_alert(title, message):
                 f"https://ntfy.sh/{NTFY_TOPIC}",
                 data=message.encode("utf-8"),
                 headers={
-                    "Title": title,
+                    "Title": re.sub(r'[^\x00-\x7F]+', '', str(title)).strip() or "VOLP Notification",
                     "Priority": "urgent",
                     "Tags": "warning,alarm_clock,school"
                 },
