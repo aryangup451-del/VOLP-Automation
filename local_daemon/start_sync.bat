@@ -5,7 +5,7 @@ echo ================================================
 echo   VOLP Auto-Sync Daemon (Windows)
 echo   Press Ctrl+C to stop
 echo ================================================
-echo.
+set PYTHONIOENCODING=utf-8
 python auto_sync.py
 if errorlevel 1 (
     echo.
