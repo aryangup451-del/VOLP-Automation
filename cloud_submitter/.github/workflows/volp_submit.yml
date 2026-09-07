@@ -1,0 +1,34 @@
+name: VOLP Cloud Auto-Submitter
+
+on:
+  schedule:
+    # Runs every 5 minutes 24/7 on GitHub Actions cloud — enables 60m warning + 30m autosubmit + 5m pending repeats
+    - cron: '*/5 * * * *'
+  workflow_dispatch: # Allows manual trigger from GitHub UI / mobile app anytime
+
+jobs:
+  auto-submit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install requests
+
+      - name: Execute VOLP Auto-Submitter
+        env:
+          PORTAL_URL: "https://classroom.volp.in/"
+          PORTAL_USERNAME: ${{ secrets.PORTAL_USERNAME }}
+          PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
+          SUBMIT_BUFFER_MINUTES: 30
+          ALERT_BUFFER_MINUTES: 60
+        run: |
+          python3 submit_engine.py

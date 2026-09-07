@@ -1,0 +1,13 @@
+[Unit]
+Description=VOLP Cloud Auto-Sync Background Daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/atharvak/Projects/volp-automation/auto_sync.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
