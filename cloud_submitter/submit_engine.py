@@ -150,64 +150,100 @@ class VOLPClient:
             return res.json()
 
 def parse_deadline(date_str):
-    if not date_str: return None
-    date_clean = re.sub(r'\s*(AM|PM)', '', date_str.strip(), flags=re.IGNORECASE).strip()
-    formats = [
-        "%d/%m/%Y %H:%M",
-        "%d/%m/%Y",
-        "%d-%m-%Y %H:%M",
-        "%d-%m-%Y",
-        "%d-%b-%Y %H:%M",
-        "%d-%b-%Y"
-    ]
-    for fmt in formats:
-        try:
-            return datetime.strptime(date_clean, fmt)
-        except ValueError:
-            pass
+    if not date_str:
+        return None
+    normalized = re.sub(r"\s+", " ", str(date_str).strip())
+    normalized = re.sub(r"(?<=\d)(AM|PM)$", r" \1", normalized, flags=re.IGNORECASE)
+
+    date_patterns = ["%d/%m/%Y", "%d-%m-%Y", "%d-%b-%Y", "%Y-%m-%d"]
+
+    # 1. Parse genuine 12-hour AM/PM timestamps first so 11:59 PM -> 23:59 and 12:30 AM -> 00:30.
+    if re.search(r"\b(AM|PM)$", normalized, flags=re.IGNORECASE):
+        for d_fmt in date_patterns:
+            for t_fmt in ("%I:%M:%S %p", "%I:%M %p"):
+                try:
+                    return datetime.strptime(normalized.upper(), f"{d_fmt} {t_fmt}")
+                except ValueError:
+                    pass
+
+    # 2. Fallback for 24-hour timestamps (including malformed portal strings like "23:59 PM") and date-only strings.
+    date_clean = re.sub(r"\s*(AM|PM)$", "", normalized, flags=re.IGNORECASE).strip()
+    for d_fmt in date_patterns:
+        for suffix in (" %H:%M:%S", " %H:%M", ""):
+            try:
+                return datetime.strptime(date_clean, f"{d_fmt}{suffix}")
+            except ValueError:
+                pass
     return None
 
 def is_ldm_course(cname):
     """Detect LDM / Logic Design / Microprocessor lab courses."""
-    low = cname.lower()
-    return any(k in low for k in ["ldm", "logic", "microprocessor", "micro processor", "ld "])
+    low = str(cname).lower()
+    return any(k in low for k in ["ldm", "ldam", "logic", "microprocessor", "micro processor", "ld "])
+
+def _extract_assignment_number(text, require_keyword=False):
+    """Extract normalized assignment number without matching roll numbers (e.g. B_08) or hash prefixes."""
+    s = str(text)
+    kw_match = re.search(
+        r"(?:assignment|assgn|asgn|experiment|exp|lab)(?:[\s._-]*no\.?)?[\s._-]*0*(\d+)(?!\d)",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if kw_match:
+        return kw_match.group(1)
+    if require_keyword:
+        return None
+    standalone = re.search(r"(?<![a-zA-Z0-9])0*(\d+)(?![a-zA-Z0-9])", s)
+    return standalone.group(1) if standalone else None
 
 def match_file(topic_name, cname, local_files):
-    """Enhanced matcher that handles LDM generic filenames (B_19_Assignment-*, LDAM, comparator etc)."""
-    topic_clean = re.sub(r'[^a-zA-Z0-9]', '', str(topic_name)).lower()
-    cname_clean = re.sub(r'[^a-zA-Z0-9]', '', str(cname)).lower()
-    # Extract assignment number if present
-    topic_num_match = re.search(r'(\d+)', str(topic_name))
-    topic_num = topic_num_match.group(1) if topic_num_match else None
+    """Enhanced matcher that handles LDM generic filenames without roll-number digit collisions."""
+    topic_clean = re.sub(r"[^a-zA-Z0-9]", "", str(topic_name)).lower()
+    topic_num = _extract_assignment_number(topic_name, require_keyword=False)
+    ldm_course = is_ldm_course(cname)
+    ldm_keywords = ("ldam", "logic", "micro", "comparator", "ldm")
 
-    candidates = []
+    preferred_candidates = []
+    fallback_candidates = []
+
     for lf in local_files:
-        lf_clean = re.sub(r'[^a-zA-Z0-9]', '', lf.stem).lower()
-        # 1. Direct textual match (original logic)
-        if topic_clean and (topic_clean in lf_clean or lf_clean in topic_clean):
-            return lf
-        # 2. Generic assignment number match (covers B_19_Assignment-4.docx for LDM/DS/DBMS)
-        if topic_num and topic_num in lf_clean and "assignment" in lf_clean:
-            # Prefer LDM files when course is LDM: prioritize files containing ldam/logic/micro/comparator
-            if is_ldm_course(cname):
-                if any(k in lf_clean for k in ["ldam", "logic", "micro", "comparator", "ldm"]):
-                    candidates.append(lf)
-                elif "ldm" not in lf_clean and "logic" not in lf_clean:
-                    # Still allow generic assignment-X match as fallback
-                    candidates.append(lf)
-            else:
-                candidates.append(lf)
-        # 3. LDM special: topic contains logic gate / comparator etc and file contains same keywords
-        if is_ldm_course(cname) and any(k in topic_clean for k in ["logic", "comparator", "micro", "ldm"]):
-            if any(k in lf_clean for k in ["logic", "comparator", "micro", "ldm", "ldam"]):
-                return lf
-        # 4. Original assignment8 special case
-        if "assignment8" in lf_clean and "8" in topic_clean:
-            return lf
+        lf_clean = re.sub(r"[^a-zA-Z0-9]", "", lf.stem).lower()
+        file_is_ldm = any(k in lf_clean for k in ldm_keywords)
+        file_num = _extract_assignment_number(lf.stem, require_keyword=True)
 
-    if candidates:
-        # Prefer most recent file among candidates
-        return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
+        if topic_num is not None and file_num is not None and file_num != topic_num:
+            continue
+
+        # 1. Direct textual match (guarded against cross-course LDM and prefix-digit collisions like 1 vs 10)
+        if topic_clean and (
+            not re.search(rf"{re.escape(topic_clean)}\d", lf_clean)
+            and (topic_clean in lf_clean or lf_clean in topic_clean)
+        ):
+            if ldm_course == file_is_ldm:
+                preferred_candidates.append(lf)
+            elif ldm_course and not file_is_ldm:
+                fallback_candidates.append(lf)
+            continue
+
+        # 2. Exact assignment number match (ignores roll numbers like B_08 and hash prefixes)
+        if topic_num is not None and file_num == topic_num:
+            if ldm_course:
+                if file_is_ldm:
+                    preferred_candidates.append(lf)
+                else:
+                    fallback_candidates.append(lf)
+            else:
+                if not file_is_ldm:
+                    preferred_candidates.append(lf)
+
+        # 3. LDM special: topic contains logic gate / comparator etc and file contains same keywords
+        if ldm_course and topic_num is None and any(k in topic_clean for k in ("logic", "comparator", "micro", "ldm")):
+            if file_is_ldm:
+                return lf
+
+    pool = preferred_candidates or fallback_candidates
+    if pool:
+        return max(pool, key=lambda p: p.stat().st_mtime)
     return None
 
 def main():
